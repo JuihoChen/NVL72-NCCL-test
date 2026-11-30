@@ -414,8 +414,10 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 #       node 0 and GPU 2,3 -> node 1. NUMA_MAP=0,0,1,1 (env) changes the map.
 #     NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE=0
 #     NCCL_CONF_FILE=/dev/null (NCCL ignores /etc/nccl.conf and ~/.nccl.conf)
-#   The runner's other NCCL settings (MNNVL, NVLS, NCCL_MIN_CTAS=32,
-#   NCCL_P2P_SCHEDULE_GROUP_SIZE=1, CUDA_DEVICE_MAX_CONNECTIONS=1, ...) stay as on GB300.
+#   The runner's own NCCL settings (MNNVL, NVLS, NCCL_MIN_CTAS=32,
+#   NCCL_P2P_SCHEDULE_GROUP_SIZE=1, CUDA_DEVICE_MAX_CONNECTIONS=1, ...) are part of
+#   the intended setup and stay as on GB300 (NVIDIA's Slurm script does not list
+#   them; their environment most likely sets them outside it).
 #   bash run_vr_nccl_test.sh --legacy        # the 0.22-vr setup, for comparison: -g 1, All-to-All
 #                                            # -d uint8, no -T, --bind-to none without pinning,
 #                                            # neither NCCL variable above. Same as all four below.

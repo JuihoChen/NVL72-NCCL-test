@@ -36,9 +36,10 @@ over NVLink and IB stays disabled.
 `-T 90` aborts a hung collective after 90 s, so the pack's nccl-tests must have
 `-T` (v2.22.0 does). Options apply left to right, and a run that differs from
 the default gets `_legacy` (or `_legacyargs`, `_nonuma`, `_usched`, `_conf`) in
-its log names. The other NCCL settings (MNNVL, NVLS, `NCCL_MIN_CTAS=32`,
-`NCCL_P2P_SCHEDULE_GROUP_SIZE=1`, `CUDA_DEVICE_MAX_CONNECTIONS=1`, ...), which
-NVIDIA's recipe leaves at NCCL's defaults, are unchanged from GB300.
+its log names. The runner's own NCCL settings (MNNVL, NVLS, `NCCL_MIN_CTAS=32`,
+`NCCL_P2P_SCHEDULE_GROUP_SIZE=1`, `CUDA_DEVICE_MAX_CONNECTIONS=1`, ...) are part
+of the intended setup and stay as on GB300; NVIDIA's Slurm script does not list
+them, most likely because their environment sets them outside the script.
 
 Identical hostnames on all trays are fine again: they only hung the system
 Open MPI 5 used during bring-up (finding 3), not the pack's Open MPI 4.
