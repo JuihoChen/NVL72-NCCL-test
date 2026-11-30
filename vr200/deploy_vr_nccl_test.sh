@@ -409,6 +409,13 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 #                                            # float (default: -g 1, All-to-All -d uint8). Same
 #                                            # NCCL env and mpirun flags; run with and without it
 #                                            # to compare. Needs nccl-tests with -T in the pack.
+#   bash run_vr_nccl_test.sh --numa-bind     # pin each rank's CPUs to a NUMA node by local rank,
+#                                            # like NVIDIA's VR recipe (srun --cpu-bind=
+#                                            # map_ldom:0,0,1,1): GPU 0,1 -> node 0, GPU 2,3 -> node 1.
+#                                            # taskset to /sys/devices/system/node/nodeN/cpulist,
+#                                            # memory not bound. NUMA_MAP=0,0,1,1 (env) changes the
+#                                            # map. Default: --bind-to none, no pinning. Combines
+#                                            # with --nv-v2.
 #   bash run_vr_nccl_test.sh --hosts 10.0.0.1,10.0.0.2
 #   bash run_vr_nccl_test.sh --hosts 10.0.0.11-28   # an IP range, or a hosts file (see the deploy)
 #   bash run_vr_nccl_test.sh --versions-check # versions other than the targets FAIL the pre-flight
@@ -454,7 +461,7 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 
 set -euo pipefail
 
-RUNNER_VERSION="0.24-vr"
+RUNNER_VERSION="0.25-vr"
 GPUS_PER_NODE=4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Rack settings: deploy_vr_nccl_test.sh injects them on the next line when
@@ -500,6 +507,8 @@ ALL_WARNINGS=0
 VERBOSE=0
 GPU_RANK=0
 NV_V2=0             # 1 = --nv-v2: NVIDIA VR recipe test arguments (-T 90, no -d uint8)
+NUMA_BIND=0         # 1 = --numa-bind: pin rank CPUs by NUMA_MAP (local rank -> NUMA node)
+NUMA_MAP="${NUMA_MAP:-0,0,1,1}"
 RANK_ARGS=()
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; }
@@ -554,6 +563,7 @@ while [[ $# -gt 0 ]]; do
     --verbose)       VERBOSE=1; shift ;;
     --gpu-rank)      GPU_RANK=1; shift ;;
     --nv-v2)         NV_V2=1; shift ;;
+    --numa-bind)     NUMA_BIND=1; shift ;;
     --)              shift; RANK_ARGS=("$@"); break ;;
     --allow-ib)      IB_DISABLE=0; shift ;;
     --no-nvls)       NVLS_ENABLE=0; shift ;;
@@ -863,6 +873,7 @@ mkdir -p "$RESULTS_DIR"
 # assignment: that substitution exits 1 without --nv-v2, and set -e then ends
 # the runner silently (0.23-vr bug).
 RUN_TAG=""; [[ $NV_V2 -eq 1 ]] && RUN_TAG="_nvv2"
+[[ $NUMA_BIND -eq 1 ]] && RUN_TAG+="_numa"
 RUN_STEM="${RESULTS_DIR}/$(date +%Y%m%d_%H%M%S)_${NODES_REQUESTED}node${RUN_TAG}"
 PF_LOG="${RUN_STEM}_preflight.log"
 : > "$PF_LOG"
@@ -1057,6 +1068,29 @@ fi
 ENV_ARGS=(); for kv in "${NCCL_ENV[@]}"; do ENV_ARGS+=(-x "$kv"); done
 EXTRA_ENV_ARGS=()   # per-run extras (set only around the GPU rank run)
 
+# --numa-bind: every rank starts through this inline wrapper, which pins it
+# with taskset to the CPUs of NUMA node NUMA_MAP[local rank] (the mpirun
+# equivalent of srun --cpu-bind=map_ldom:0,0,1,1; mpirun itself stays at
+# --bind-to none). Local rank 0 of each tray prints the map once. A missing
+# NUMA node fails the rank, and so the run, instead of running unpinned.
+NUMA_WRAP=()
+if [[ $NUMA_BIND -eq 1 ]]; then
+  [[ "$NUMA_MAP" =~ ^[0-9]+(,[0-9]+)*$ ]] || { echo "ERROR: NUMA_MAP '$NUMA_MAP' is not a list like 0,0,1,1" >&2; exit 1; }
+  NUMA_WRAP=(/bin/bash -c '
+l=${OMPI_COMM_WORLD_LOCAL_RANK:?not started by Open MPI mpirun}
+IFS=, read -ra m <<< "$NUMA_MAP"
+d=${m[l]:-${m[${#m[@]}-1]}}
+c=$(cat "/sys/devices/system/node/node$d/cpulist" 2>/dev/null)
+[[ -n "$c" ]] || { echo "numa-bind: $(hostname) local rank $l: NUMA node $d has no CPUs" >&2; exit 1; }
+if [[ $l -eq 0 ]]; then
+  s=""; for n in $(printf "%s
+" "${m[@]}" | sort -un); do s+=" node$n=$(cat /sys/devices/system/node/node$n/cpulist 2>/dev/null)"; done
+  echo "numa-bind $(hostname): local ranks -> NUMA $NUMA_MAP |$s" >&2
+fi
+exec taskset -c "$c" "$@"' numa-bind)
+  ENV_ARGS+=(-x "NUMA_MAP=${NUMA_MAP}")
+fi
+
 # The pack's own Open MPI 4.1.6 (built --without-slurm), never the tray's.
 # OPAL_PREFIX makes this relocatable build find its own orted, plugins and
 # help files; exported here so the rsh launcher starts the pack's orted on
@@ -1077,7 +1111,7 @@ run_one() {
     --mca coll_hcoll_enable 0
     --mca mca_base_component_show_load_errors 0
     -x OPAL_PREFIX -x PATH -x LD_LIBRARY_PATH "${ENV_ARGS[@]}" ${EXTRA_ENV_ARGS[@]+"${EXTRA_ENV_ARGS[@]}"}
-    "$bin" "$@")
+    ${NUMA_WRAP[@]+"${NUMA_WRAP[@]}"} "$bin" "$@")
   echo "--- ${label} ---"
   echo "+ ${cmd[*]}"
   [[ $DRY_RUN -eq 1 ]] && return 0
@@ -1130,7 +1164,7 @@ hide_known_warns() {
 }
 
 {
-  echo "$(date) : ${NODES_REQUESTED} node(s) | ${RUN_GPUS} GPUs | ${RUN_NODES[*]} | driver ${P_DRV[$NODE00]:-?} | pack nccl ${P_NCCL[$NODE00]:-?} cuda ${P_CUDA[$NODE00]:-?} sha ${P_SHA[$NODE00]:-?} | launch $(hostname) | run: all-reduce + all-to-all$([[ $NV_V2 -eq 1 ]] && echo ' (--nv-v2 args)')$([[ $GPU_RANK -eq 1 ]] && echo ' + gpu-rank')$([[ $INFO -eq 1 ]] && echo ' (--info)')"
+  echo "$(date) : ${NODES_REQUESTED} node(s) | ${RUN_GPUS} GPUs | ${RUN_NODES[*]} | driver ${P_DRV[$NODE00]:-?} | pack nccl ${P_NCCL[$NODE00]:-?} cuda ${P_CUDA[$NODE00]:-?} sha ${P_SHA[$NODE00]:-?} | launch $(hostname) | run: all-reduce + all-to-all$([[ $NV_V2 -eq 1 ]] && echo ' (--nv-v2 args)')$([[ $NUMA_BIND -eq 1 ]] && echo " (--numa-bind $NUMA_MAP)")$([[ $GPU_RANK -eq 1 ]] && echo ' + gpu-rank')$([[ $INFO -eq 1 ]] && echo ' (--info)')"
   run_one "All-Reduce (${RUN_GPUS} GPUs)" "$PACK_DIR/bin/all_reduce_perf" "${AR_ARGS[@]}" \
     || echo "!!! All-Reduce exited with error $?"
   run_one "All-to-All (${RUN_GPUS} GPUs)" "$PACK_DIR/bin/alltoall_perf" "${A2A_ARGS[@]}" \
