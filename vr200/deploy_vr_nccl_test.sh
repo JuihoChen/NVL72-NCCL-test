@@ -449,7 +449,7 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 
 set -euo pipefail
 
-SCRIPT_VERSION="0.22-vr"
+RUNNER_VERSION="0.22-vr"
 GPUS_PER_NODE=4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Rack settings: deploy_vr_nccl_test.sh injects them on the next line when
@@ -552,7 +552,7 @@ while [[ $# -gt 0 ]]; do
     --no-nvls)       NVLS_ENABLE=0; shift ;;
     --no-mnnvl)      MNNVL_ENABLE=0; NVLS_ENABLE=0; shift ;;
     --uuid)          MNNVL_UUID="$2"; shift 2 ;;
-    --version)       echo "run_vr_nccl_test.sh version ${SCRIPT_VERSION}"; exit 0 ;;
+    --version)       echo "run_vr_nccl_test.sh version ${RUNNER_VERSION}"; exit 0 ;;
     -h|--help)       usage; exit 0 ;;
     [0-9]*)          NODES_REQUESTED="$1"; shift ;;
     *)               echo "ERROR: unknown argument: $1 (see --help)" >&2; exit 1 ;;
@@ -586,7 +586,7 @@ RUN_NODES=("${NODES[@]:0:$NODES_REQUESTED}")
 RUN_GPUS=$(( NODES_REQUESTED * GPUS_PER_NODE ))
 NODE00="${NODES[0]}"
 
-echo "=== run_vr_nccl_test.sh ${SCRIPT_VERSION} | $(hostname) | user $(whoami) ==="
+echo "=== run_vr_nccl_test.sh ${RUNNER_VERSION} | $(hostname) | user $(whoami) ==="
 echo "Test scope: ${NODES_REQUESTED} node(s) / ${RUN_GPUS} GPUs: ${RUN_NODES[*]}"
 
 # mpirun must start on node-00 (the first host): it is the launch node and
