@@ -28,7 +28,11 @@ All-to-All in float, not `-d uint8`; `-T 90` aborts a hung collective after
 compare the two side by side. `--numa-bind` (separate, combinable) pins each
 rank's CPUs to a NUMA node like the recipe's `srun --cpu-bind=map_ldom:0,0,1,1`
 (GPU 0,1 on NUMA node 0, GPU 2,3 on node 1; change with `NUMA_MAP=...`); the
-default stays `--bind-to none`.
+default stays `--bind-to none`. `--no-util-sched`
+(`NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE=0`) and `--no-nccl-conf`
+(`NCCL_CONF_FILE=/dev/null`, so NCCL ignores `/etc/nccl.conf` and
+`~/.nccl.conf`) add the recipe's other two NCCL settings, one option each;
+all four options combine freely and tag the log names.
 
 Identical hostnames on all trays are fine again: they only hung the system
 Open MPI 5 used during bring-up (finding 3), not the pack's Open MPI 4.
