@@ -59,7 +59,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.0-vr"
+SCRIPT_VERSION="1.01-vr"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_PACK_NAME="nccl-test-pack-vr-arm64.tar.gz"
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8)
