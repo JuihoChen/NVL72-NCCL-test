@@ -404,6 +404,11 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 #   bash run_vr_nccl_test.sh --info          # NCCL INFO -> /tmp/nccl_info/ on each tray
 #   bash run_vr_nccl_test.sh --check         # pre-flight only (no repairs), print mpirun
 #   bash run_vr_nccl_test.sh --max-size 8G   # shorter sweep (default 32G)
+#   bash run_vr_nccl_test.sh --nv-v2         # test arguments of NVIDIA's VR NVL72 recipe (NCCL_v2):
+#                                            # -b 8 -e 32G -f 2 -T 90 for both tests, All-to-All in
+#                                            # float (default: -g 1, All-to-All -d uint8). Same
+#                                            # NCCL env and mpirun flags; run with and without it
+#                                            # to compare. Needs nccl-tests with -T in the pack.
 #   bash run_vr_nccl_test.sh --hosts 10.0.0.1,10.0.0.2
 #   bash run_vr_nccl_test.sh --hosts 10.0.0.11-28   # an IP range, or a hosts file (see the deploy)
 #   bash run_vr_nccl_test.sh --versions-check # versions other than the targets FAIL the pre-flight
@@ -494,6 +499,7 @@ NODES_REQUESTED=""
 ALL_WARNINGS=0
 VERBOSE=0
 GPU_RANK=0
+NV_V2=0             # 1 = --nv-v2: NVIDIA VR recipe test arguments (-T 90, no -d uint8)
 RANK_ARGS=()
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; }
@@ -547,6 +553,7 @@ while [[ $# -gt 0 ]]; do
     --all-warnings)  ALL_WARNINGS=1; shift ;;
     --verbose)       VERBOSE=1; shift ;;
     --gpu-rank)      GPU_RANK=1; shift ;;
+    --nv-v2)         NV_V2=1; shift ;;
     --)              shift; RANK_ARGS=("$@"); break ;;
     --allow-ib)      IB_DISABLE=0; shift ;;
     --no-nvls)       NVLS_ENABLE=0; shift ;;
@@ -852,7 +859,7 @@ mkdir -p "$RESULTS_DIR"
 # plus the ranking with --gpu-rank), <time>_<N>node_preflight.log and, with
 # --gpu-rank, <time>_<N>node_gpu_rank_matrix.csv. The log's first line says
 # which options ran.
-RUN_STEM="${RESULTS_DIR}/$(date +%Y%m%d_%H%M%S)_${NODES_REQUESTED}node"
+RUN_STEM="${RESULTS_DIR}/$(date +%Y%m%d_%H%M%S)_${NODES_REQUESTED}node$([[ $NV_V2 -eq 1 ]] && echo _nvv2)"
 PF_LOG="${RUN_STEM}_preflight.log"
 : > "$PF_LOG"
 declare -A P_DRV P_NCCL P_CLUSTER P_IF P_CIDR P_SHA P_CUDA P_IMEX P_NVLINKS P_NVERR
@@ -1073,13 +1080,17 @@ run_one() {
   "${cmd[@]}"
 }
 
-# Same test arguments as NVIDIA's VR NVL72 recipe (NCCL_v2 NCCL.txt):
-#   all_reduce_perf -b 8 -e 32G -f 2 -T 90 ; alltoall_perf -b 8 -e 32G -f 2 -T 90
-# -T 90: nccl-tests aborts a hung collective after 90 s instead of waiting
-# forever. All-to-All uses the default dtype (float), no longer -d uint8.
-# GB300's deploy_rack_nccl_test.sh keeps its own arguments.
-AR_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
-A2A_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
+if [[ $NV_V2 -eq 1 ]]; then
+  # --nv-v2: the test arguments of NVIDIA's VR NVL72 recipe (NCCL_v2 NCCL.txt):
+  #   all_reduce_perf -b 8 -e 32G -f 2 -T 90 ; alltoall_perf -b 8 -e 32G -f 2 -T 90
+  # -T 90: nccl-tests aborts a hung collective after 90 s instead of waiting
+  # forever. All-to-All in the default dtype (float), not -d uint8.
+  AR_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
+  A2A_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
+else
+  AR_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -g 1)
+  A2A_ARGS=(-d uint8 -b 8 -e "$MAX_SIZE" -f 2 -g 1)
+fi
 
 if [[ $DRY_RUN -eq 1 ]]; then
   echo "Hostfile ${HOSTFILE}:"; sed 's/^/  /' "$HOSTFILE"
@@ -1115,7 +1126,7 @@ hide_known_warns() {
 }
 
 {
-  echo "$(date) : ${NODES_REQUESTED} node(s) | ${RUN_GPUS} GPUs | ${RUN_NODES[*]} | driver ${P_DRV[$NODE00]:-?} | pack nccl ${P_NCCL[$NODE00]:-?} cuda ${P_CUDA[$NODE00]:-?} sha ${P_SHA[$NODE00]:-?} | launch $(hostname) | run: all-reduce + all-to-all$([[ $GPU_RANK -eq 1 ]] && echo ' + gpu-rank')$([[ $INFO -eq 1 ]] && echo ' (--info)')"
+  echo "$(date) : ${NODES_REQUESTED} node(s) | ${RUN_GPUS} GPUs | ${RUN_NODES[*]} | driver ${P_DRV[$NODE00]:-?} | pack nccl ${P_NCCL[$NODE00]:-?} cuda ${P_CUDA[$NODE00]:-?} sha ${P_SHA[$NODE00]:-?} | launch $(hostname) | run: all-reduce + all-to-all$([[ $NV_V2 -eq 1 ]] && echo ' (--nv-v2 args)')$([[ $GPU_RANK -eq 1 ]] && echo ' + gpu-rank')$([[ $INFO -eq 1 ]] && echo ' (--info)')"
   run_one "All-Reduce (${RUN_GPUS} GPUs)" "$PACK_DIR/bin/all_reduce_perf" "${AR_ARGS[@]}" \
     || echo "!!! All-Reduce exited with error $?"
   run_one "All-to-All (${RUN_GPUS} GPUs)" "$PACK_DIR/bin/alltoall_perf" "${A2A_ARGS[@]}" \
