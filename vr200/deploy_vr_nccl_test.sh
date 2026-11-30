@@ -449,7 +449,7 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 
 set -euo pipefail
 
-RUNNER_VERSION="0.22-vr"
+RUNNER_VERSION="0.23-vr"
 GPUS_PER_NODE=4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Rack settings: deploy_vr_nccl_test.sh injects them on the next line when
@@ -1073,8 +1073,13 @@ run_one() {
   "${cmd[@]}"
 }
 
-AR_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -g 1)
-A2A_ARGS=(-d uint8 -b 8 -e "$MAX_SIZE" -f 2 -g 1)
+# Same test arguments as NVIDIA's VR NVL72 recipe (NCCL_v2 NCCL.txt):
+#   all_reduce_perf -b 8 -e 32G -f 2 -T 90 ; alltoall_perf -b 8 -e 32G -f 2 -T 90
+# -T 90: nccl-tests aborts a hung collective after 90 s instead of waiting
+# forever. All-to-All uses the default dtype (float), no longer -d uint8.
+# GB300's deploy_rack_nccl_test.sh keeps its own arguments.
+AR_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
+A2A_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
 
 if [[ $DRY_RUN -eq 1 ]]; then
   echo "Hostfile ${HOSTFILE}:"; sed 's/^/  /' "$HOSTFILE"

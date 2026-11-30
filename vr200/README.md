@@ -20,7 +20,11 @@ Only the GPU driver and IMEX come from the trays. Nothing on the trays is
 patched or installed, and the NCCL is NVIDIA's release build as is. The
 NCCL settings and mpirun flags match GB300 (`--mca schizo ompi`, ob1/tcp,
 NVLS on, IB off, `NCCL_P2P_SCHEDULE_GROUP_SIZE=1`), except that MNNVL is
-required on multi-tray runs (see below).
+required on multi-tray runs (see below). The test arguments follow NVIDIA's
+VR NVL72 recipe instead of GB300's: `all_reduce_perf -b 8 -e 32G -f 2 -T 90`
+and `alltoall_perf -b 8 -e 32G -f 2 -T 90` (All-to-All in the default float,
+not `-d uint8`; `-T 90` aborts a hung collective after 90 s, so the pack's
+nccl-tests must be recent enough to have `-T`).
 
 Identical hostnames on all trays are fine again: they only hung the system
 Open MPI 5 used during bring-up (finding 3), not the pack's Open MPI 4.
