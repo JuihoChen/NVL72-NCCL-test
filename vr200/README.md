@@ -22,6 +22,25 @@ NCCL settings and mpirun flags match GB300 (`--mca schizo ompi`, ob1/tcp,
 NVLS on, IB off, `NCCL_P2P_SCHEDULE_GROUP_SIZE=1`), except that MNNVL is
 required on multi-tray runs (see below).
 
+Since 0.27-vr the test setup follows NVIDIA's VR NVL72 recipe (`NCCL.txt` in
+NVIDIA's NCCL_v2 package) by default, except `NCCL_NET=IB`: a single rack runs
+over NVLink and IB stays disabled.
+
+| Setting | Default (NVIDIA VR recipe) | `--legacy` (0.22-vr, GB300) | Turn off just this one |
+|---|---|---|---|
+| Test arguments | `-b 8 -e 32G -f 2 -T 90`, All-to-All in float | `-g 1`, All-to-All `-d uint8`, no `-T` | `--legacy-args` |
+| CPU binding | NUMA pinning like `srun --cpu-bind=map_ldom:0,0,1,1` (GPU 0,1 on node 0, GPU 2,3 on node 1; `NUMA_MAP=...` to change) | `--bind-to none`, no pinning | `--no-numa-bind` |
+| `NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE` | `0` | unset | `--util-sched` |
+| `NCCL_CONF_FILE` | `/dev/null` (ignore `/etc/nccl.conf`, `~/.nccl.conf`) | unset | `--nccl-conf` |
+
+`-T 90` aborts a hung collective after 90 s, so the pack's nccl-tests must have
+`-T` (v2.22.0 does). Options apply left to right, and a run that differs from
+the default gets `_legacy` (or `_legacyargs`, `_nonuma`, `_usched`, `_conf`) in
+its log names. The runner's own NCCL settings (MNNVL, NVLS, `NCCL_MIN_CTAS=32`,
+`NCCL_P2P_SCHEDULE_GROUP_SIZE=1`, `CUDA_DEVICE_MAX_CONNECTIONS=1`, ...) are part
+of the intended setup and stay as on GB300; NVIDIA's Slurm script does not list
+them, most likely because their environment sets them outside the script.
+
 Identical hostnames on all trays are fine again: they only hung the system
 Open MPI 5 used during bring-up (finding 3), not the pack's Open MPI 4.
 Pre-flight lines are labelled `nNN/IP` like GB300.
