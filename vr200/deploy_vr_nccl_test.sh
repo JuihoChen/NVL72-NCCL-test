@@ -454,7 +454,7 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 
 set -euo pipefail
 
-RUNNER_VERSION="0.23-vr"
+RUNNER_VERSION="0.24-vr"
 GPUS_PER_NODE=4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Rack settings: deploy_vr_nccl_test.sh injects them on the next line when
@@ -859,7 +859,11 @@ mkdir -p "$RESULTS_DIR"
 # plus the ranking with --gpu-rank), <time>_<N>node_preflight.log and, with
 # --gpu-rank, <time>_<N>node_gpu_rank_matrix.csv. The log's first line says
 # which options ran.
-RUN_STEM="${RESULTS_DIR}/$(date +%Y%m%d_%H%M%S)_${NODES_REQUESTED}node$([[ $NV_V2 -eq 1 ]] && echo _nvv2)"
+# Log-name tag for --nv-v2. Not "$([[ ... ]] && echo ...)" inside the
+# assignment: that substitution exits 1 without --nv-v2, and set -e then ends
+# the runner silently (0.23-vr bug).
+RUN_TAG=""; [[ $NV_V2 -eq 1 ]] && RUN_TAG="_nvv2"
+RUN_STEM="${RESULTS_DIR}/$(date +%Y%m%d_%H%M%S)_${NODES_REQUESTED}node${RUN_TAG}"
 PF_LOG="${RUN_STEM}_preflight.log"
 : > "$PF_LOG"
 declare -A P_DRV P_NCCL P_CLUSTER P_IF P_CIDR P_SHA P_CUDA P_IMEX P_NVLINKS P_NVERR
