@@ -59,7 +59,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.01-vr"
+SCRIPT_VERSION="1.02-vr"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_PACK_NAME="nccl-test-pack-vr-arm64.tar.gz"
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8)
@@ -475,7 +475,7 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 
 set -euo pipefail
 
-RUNNER_VERSION="0.27-vr"
+RUNNER_VERSION="0.28-vr"
 GPUS_PER_NODE=4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Rack settings: deploy_vr_nccl_test.sh injects them on the next line when
@@ -1135,16 +1135,18 @@ run_one() {
   local label="$1" bin="$2"; shift 2
   # --mca schizo ompi: the standard Open MPI CLI personality (the GB300 fix
   # for "unknown option -np"). OOB + BTL both use the bootstrap subnet(s).
-  local cmd=("$MPIRUN" --mca schizo ompi "${ROOT_FLAG[@]}"
+  local mpi=("$MPIRUN" --mca schizo ompi "${ROOT_FLAG[@]}"
     --hostfile "$HOSTFILE" -np "$RUN_GPUS" -N "$GPUS_PER_NODE" --bind-to none --oversubscribe
     --mca pml ob1 --mca btl tcp,self --mca btl_tcp_if_include "$MPI_NET"
     --mca oob_tcp_if_include "$MPI_NET"
     --mca coll_hcoll_enable 0
     --mca mca_base_component_show_load_errors 0
-    -x OPAL_PREFIX -x PATH -x LD_LIBRARY_PATH "${ENV_ARGS[@]}" ${EXTRA_ENV_ARGS[@]+"${EXTRA_ENV_ARGS[@]}"}
-    ${NUMA_WRAP[@]+"${NUMA_WRAP[@]}"} "$bin" "$@")
+    -x OPAL_PREFIX -x PATH -x LD_LIBRARY_PATH "${ENV_ARGS[@]}" ${EXTRA_ENV_ARGS[@]+"${EXTRA_ENV_ARGS[@]}"})
+  local cmd=("${mpi[@]}" ${NUMA_WRAP[@]+"${NUMA_WRAP[@]}"} "$bin" "$@")
   echo "--- ${label} ---"
-  echo "+ ${cmd[*]}"
+  # The echoed command shows the NUMA wrapper as one short token: its inline
+  # bash -c script would otherwise be printed in full (0.27-vr did that).
+  echo "+ ${mpi[*]}$([[ ${#NUMA_WRAP[@]} -gt 0 ]] && echo " <numa-bind: taskset NUMA_MAP=${NUMA_MAP}>") ${bin} $*"
   [[ $DRY_RUN -eq 1 ]] && return 0
   "${cmd[@]}"
 }
