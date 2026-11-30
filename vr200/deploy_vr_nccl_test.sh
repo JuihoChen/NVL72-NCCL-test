@@ -404,25 +404,30 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 #   bash run_vr_nccl_test.sh --info          # NCCL INFO -> /tmp/nccl_info/ on each tray
 #   bash run_vr_nccl_test.sh --check         # pre-flight only (no repairs), print mpirun
 #   bash run_vr_nccl_test.sh --max-size 8G   # shorter sweep (default 32G)
-#   bash run_vr_nccl_test.sh --nv-v2         # test arguments of NVIDIA's VR NVL72 recipe (NCCL_v2):
-#                                            # -b 8 -e 32G -f 2 -T 90 for both tests, All-to-All in
-#                                            # float (default: -g 1, All-to-All -d uint8). Same
-#                                            # NCCL env and mpirun flags; run with and without it
-#                                            # to compare. Needs nccl-tests with -T in the pack.
-#   bash run_vr_nccl_test.sh --numa-bind     # pin each rank's CPUs to a NUMA node by local rank,
-#                                            # like NVIDIA's VR recipe (srun --cpu-bind=
-#                                            # map_ldom:0,0,1,1): GPU 0,1 -> node 0, GPU 2,3 -> node 1.
-#                                            # taskset to /sys/devices/system/node/nodeN/cpulist,
-#                                            # memory not bound. NUMA_MAP=0,0,1,1 (env) changes the
-#                                            # map. Default: --bind-to none, no pinning. Combines
-#                                            # with --nv-v2.
-#   bash run_vr_nccl_test.sh --no-util-sched # NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE=0, as in NVIDIA's
-#                                            # VR recipe (default: not set, NCCL's own default)
-#   bash run_vr_nccl_test.sh --no-nccl-conf  # NCCL_CONF_FILE=/dev/null, as in NVIDIA's VR recipe:
-#                                            # NCCL ignores /etc/nccl.conf and ~/.nccl.conf
-#                                            # (default: not set, so NCCL reads them if present)
-#   (--nv-v2, --numa-bind, --no-util-sched and --no-nccl-conf each change one thing,
-#    combine freely, and add _nvv2 / _numa / _nousched / _noconf to the log names)
+#   Default test setup = NVIDIA's VR NVL72 recipe (NCCL_v2 NCCL.txt), except
+#   NCCL_NET=IB (single rack: NVLink only, IB stays disabled):
+#     all_reduce_perf / alltoall_perf -b 8 -e 32G -f 2 -T 90 (All-to-All in float;
+#       -T 90 aborts a hung collective after 90 s; needs nccl-tests with -T)
+#     NUMA CPU pinning like srun --cpu-bind=map_ldom:0,0,1,1: each rank is started
+#       through taskset with the CPUs of NUMA node NUMA_MAP[local rank]
+#       (/sys/devices/system/node/nodeN/cpulist; memory not bound), so GPU 0,1 ->
+#       node 0 and GPU 2,3 -> node 1. NUMA_MAP=0,0,1,1 (env) changes the map.
+#     NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE=0
+#     NCCL_CONF_FILE=/dev/null (NCCL ignores /etc/nccl.conf and ~/.nccl.conf)
+#   The runner's other NCCL settings (MNNVL, NVLS, NCCL_MIN_CTAS=32,
+#   NCCL_P2P_SCHEDULE_GROUP_SIZE=1, CUDA_DEVICE_MAX_CONNECTIONS=1, ...) stay as on GB300.
+#   bash run_vr_nccl_test.sh --legacy        # the 0.22-vr setup, for comparison: -g 1, All-to-All
+#                                            # -d uint8, no -T, --bind-to none without pinning,
+#                                            # neither NCCL variable above. Same as all four below.
+#   bash run_vr_nccl_test.sh --legacy-args   # only the test arguments as in 0.22-vr
+#   bash run_vr_nccl_test.sh --no-numa-bind  # only: no NUMA pinning
+#   bash run_vr_nccl_test.sh --util-sched    # only: leave NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE unset
+#   bash run_vr_nccl_test.sh --nccl-conf     # only: leave NCCL_CONF_FILE unset (NCCL reads its
+#                                            # conf files if present)
+#   (options apply left to right: --legacy --numa-bind = legacy but pinned. The
+#    0.23-0.26 opt-ins --nv-v2, --numa-bind, --no-util-sched, --no-nccl-conf still
+#    work and now just restore one default each. A run that differs from the
+#    default gets _legacy, or _legacyargs / _nonuma / _usched / _conf, in its log names.)
 #   bash run_vr_nccl_test.sh --hosts 10.0.0.1,10.0.0.2
 #   bash run_vr_nccl_test.sh --hosts 10.0.0.11-28   # an IP range, or a hosts file (see the deploy)
 #   bash run_vr_nccl_test.sh --versions-check # versions other than the targets FAIL the pre-flight
@@ -468,7 +473,7 @@ read -r -d '' RUNNER_SH <<'VR_RUNNER_EOF' || true
 
 set -euo pipefail
 
-RUNNER_VERSION="0.26-vr"
+RUNNER_VERSION="0.27-vr"
 GPUS_PER_NODE=4
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Rack settings: deploy_vr_nccl_test.sh injects them on the next line when
@@ -513,11 +518,12 @@ NODES_REQUESTED=""
 ALL_WARNINGS=0
 VERBOSE=0
 GPU_RANK=0
-NV_V2=0             # 1 = --nv-v2: NVIDIA VR recipe test arguments (-T 90, no -d uint8)
-NUMA_BIND=0         # 1 = --numa-bind: pin rank CPUs by NUMA_MAP (local rank -> NUMA node)
+# NVIDIA VR recipe settings, all on by default (0.27-vr); --legacy turns all off
+NV_V2=1             # 1 = recipe test arguments (-T 90, no -d uint8); 0 = --legacy-args
+NUMA_BIND=1         # 1 = pin rank CPUs by NUMA_MAP (local rank -> NUMA node); 0 = --no-numa-bind
 NUMA_MAP="${NUMA_MAP:-0,0,1,1}"
-NO_UTIL_SCHED=0     # 1 = --no-util-sched: NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE=0
-NO_NCCL_CONF=0      # 1 = --no-nccl-conf: NCCL_CONF_FILE=/dev/null
+NO_UTIL_SCHED=1     # 1 = NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE=0; 0 = --util-sched
+NO_NCCL_CONF=1      # 1 = NCCL_CONF_FILE=/dev/null; 0 = --nccl-conf
 RANK_ARGS=()
 
 usage() { awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"; }
@@ -575,6 +581,11 @@ while [[ $# -gt 0 ]]; do
     --numa-bind)     NUMA_BIND=1; shift ;;
     --no-util-sched) NO_UTIL_SCHED=1; shift ;;
     --no-nccl-conf)  NO_NCCL_CONF=1; shift ;;
+    --legacy)        NV_V2=0; NUMA_BIND=0; NO_UTIL_SCHED=0; NO_NCCL_CONF=0; shift ;;
+    --legacy-args)   NV_V2=0; shift ;;
+    --no-numa-bind)  NUMA_BIND=0; shift ;;
+    --util-sched)    NO_UTIL_SCHED=0; shift ;;
+    --nccl-conf)     NO_NCCL_CONF=0; shift ;;
     --)              shift; RANK_ARGS=("$@"); break ;;
     --allow-ib)      IB_DISABLE=0; shift ;;
     --no-nvls)       NVLS_ENABLE=0; shift ;;
@@ -880,13 +891,15 @@ mkdir -p "$RESULTS_DIR"
 # plus the ranking with --gpu-rank), <time>_<N>node_preflight.log and, with
 # --gpu-rank, <time>_<N>node_gpu_rank_matrix.csv. The log's first line says
 # which options ran.
-# Log-name tag for --nv-v2. Not "$([[ ... ]] && echo ...)" inside the
-# assignment: that substitution exits 1 without --nv-v2, and set -e then ends
-# the runner silently (0.23-vr bug).
-RUN_TAG=""; [[ $NV_V2 -eq 1 ]] && RUN_TAG="_nvv2"
-[[ $NUMA_BIND -eq 1 ]] && RUN_TAG+="_numa"
-[[ $NO_UTIL_SCHED -eq 1 ]] && RUN_TAG+="_nousched"
-[[ $NO_NCCL_CONF -eq 1 ]] && RUN_TAG+="_noconf"
+# Log-name tag for a run that differs from the default (NVIDIA VR recipe).
+# Not "$([[ ... ]] && echo ...)" inside the assignment: that substitution
+# exits 1 when false, and set -e then ends the runner silently (0.23-vr bug).
+RUN_TAG=""
+[[ $NV_V2 -eq 0 ]] && RUN_TAG+="_legacyargs"
+[[ $NUMA_BIND -eq 0 ]] && RUN_TAG+="_nonuma"
+[[ $NO_UTIL_SCHED -eq 0 ]] && RUN_TAG+="_usched"
+[[ $NO_NCCL_CONF -eq 0 ]] && RUN_TAG+="_conf"
+[[ "$RUN_TAG" == "_legacyargs_nonuma_usched_conf" ]] && RUN_TAG="_legacy"
 RUN_STEM="${RESULTS_DIR}/$(date +%Y%m%d_%H%M%S)_${NODES_REQUESTED}node${RUN_TAG}"
 PF_LOG="${RUN_STEM}_preflight.log"
 : > "$PF_LOG"
@@ -1059,7 +1072,7 @@ NCCL_ENV=(
   NCCL_P2P_SCHEDULE_GROUP_SIZE=1
 )
 [[ -n "$MNNVL_UUID" ]] && NCCL_ENV+=("NCCL_MNNVL_UUID=${MNNVL_UUID}")
-# Opt-in settings from NVIDIA's VR NVL72 recipe (NCCL_v2), one option each
+# NVIDIA VR NVL72 recipe (NCCL_v2) settings: default on, --legacy / one option each turns off
 [[ $NO_UTIL_SCHED -eq 1 ]] && NCCL_ENV+=(NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE=0)
 [[ $NO_NCCL_CONF -eq 1 ]] && NCCL_ENV+=(NCCL_CONF_FILE=/dev/null)
 if [[ $INFO -eq 1 ]]; then
@@ -1084,7 +1097,7 @@ fi
 ENV_ARGS=(); for kv in "${NCCL_ENV[@]}"; do ENV_ARGS+=(-x "$kv"); done
 EXTRA_ENV_ARGS=()   # per-run extras (set only around the GPU rank run)
 
-# --numa-bind: every rank starts through this inline wrapper, which pins it
+# NUMA pinning (default; off with --no-numa-bind or --legacy): every rank starts through this inline wrapper, which pins it
 # with taskset to the CPUs of NUMA node NUMA_MAP[local rank] (the mpirun
 # equivalent of srun --cpu-bind=map_ldom:0,0,1,1; mpirun itself stays at
 # --bind-to none). Local rank 0 of each tray prints the map once. A missing
@@ -1135,13 +1148,13 @@ run_one() {
 }
 
 if [[ $NV_V2 -eq 1 ]]; then
-  # --nv-v2: the test arguments of NVIDIA's VR NVL72 recipe (NCCL_v2 NCCL.txt):
+  # Default: the test arguments of NVIDIA's VR NVL72 recipe (NCCL_v2 NCCL.txt):
   #   all_reduce_perf -b 8 -e 32G -f 2 -T 90 ; alltoall_perf -b 8 -e 32G -f 2 -T 90
   # -T 90: nccl-tests aborts a hung collective after 90 s instead of waiting
   # forever. All-to-All in the default dtype (float), not -d uint8.
   AR_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
   A2A_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -T 90)
-else
+else  # --legacy / --legacy-args: the 0.22-vr (GB300) arguments
   AR_ARGS=(-b 8 -e "$MAX_SIZE" -f 2 -g 1)
   A2A_ARGS=(-d uint8 -b 8 -e "$MAX_SIZE" -f 2 -g 1)
 fi
@@ -1180,7 +1193,7 @@ hide_known_warns() {
 }
 
 {
-  echo "$(date) : ${NODES_REQUESTED} node(s) | ${RUN_GPUS} GPUs | ${RUN_NODES[*]} | driver ${P_DRV[$NODE00]:-?} | pack nccl ${P_NCCL[$NODE00]:-?} cuda ${P_CUDA[$NODE00]:-?} sha ${P_SHA[$NODE00]:-?} | launch $(hostname) | run: all-reduce + all-to-all$([[ $NV_V2 -eq 1 ]] && echo ' (--nv-v2 args)')$([[ $NUMA_BIND -eq 1 ]] && echo " (--numa-bind $NUMA_MAP)")$([[ $NO_UTIL_SCHED -eq 1 ]] && echo ' (--no-util-sched)')$([[ $NO_NCCL_CONF -eq 1 ]] && echo ' (--no-nccl-conf)')$([[ $GPU_RANK -eq 1 ]] && echo ' + gpu-rank')$([[ $INFO -eq 1 ]] && echo ' (--info)')"
+  echo "$(date) : ${NODES_REQUESTED} node(s) | ${RUN_GPUS} GPUs | ${RUN_NODES[*]} | driver ${P_DRV[$NODE00]:-?} | pack nccl ${P_NCCL[$NODE00]:-?} cuda ${P_CUDA[$NODE00]:-?} sha ${P_SHA[$NODE00]:-?} | launch $(hostname) | run: all-reduce + all-to-all$([[ $NV_V2 -eq 1 ]] && echo ' | args -T 90' || echo ' | args legacy')$([[ $NUMA_BIND -eq 1 ]] && echo " | numa-bind $NUMA_MAP" || echo ' | no numa-bind')$([[ $NO_UTIL_SCHED -eq 1 ]] && echo ' | util-sched 0' || echo ' | util-sched unset')$([[ $NO_NCCL_CONF -eq 1 ]] && echo ' | nccl-conf /dev/null' || echo ' | nccl-conf unset')$([[ $GPU_RANK -eq 1 ]] && echo ' + gpu-rank')$([[ $INFO -eq 1 ]] && echo ' (--info)')"
   run_one "All-Reduce (${RUN_GPUS} GPUs)" "$PACK_DIR/bin/all_reduce_perf" "${AR_ARGS[@]}" \
     || echo "!!! All-Reduce exited with error $?"
   run_one "All-to-All (${RUN_GPUS} GPUs)" "$PACK_DIR/bin/alltoall_perf" "${A2A_ARGS[@]}" \
