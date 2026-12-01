@@ -48,6 +48,7 @@
 #   --versions-warn      pin version checking to WARN (default: off, like GB300)
 #   --check              run only the pre-flight on node-00 after staging
 #   --any-gpu            skip the check that every tray's GPU arch matches the pack
+#                        (a tray with no GPU driver loaded is only a WARN, 1.03-vr)
 #
 # EXPECT_* variables set here (see the embedded run_vr_nccl_test.sh) are injected into
 # the staged script and so pinned for later runs.
@@ -59,7 +60,7 @@
 
 set -euo pipefail
 
-SCRIPT_VERSION="1.02-vr"
+SCRIPT_VERSION="1.03-vr"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_PACK_NAME="nccl-test-pack-vr-arm64.tar.gz"
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=8)
@@ -260,10 +261,23 @@ else
   # pack's binaries are built for one GPU arch only
   PACK_SM=$(echo "$PACK_INFO" | awk -F= '$1=="gencode"' | grep -oE 'sm_[0-9]+' | head -1 | tr -d 'sm_')
   if [[ -n "$PACK_SM" && $ANY_GPU -eq 0 ]]; then
-    WRONG=()
+    # Only a compute capability that nvidia-smi actually reports and that differs
+    # from the pack fails. A tray where nvidia-smi fails or gives no number (no
+    # driver loaded, e.g. right after nvdiag; reloading it may need a reboot) is
+    # a WARN: its arch is not checked and the deploy goes on. Its NVIDIA GPU PCI
+    # device IDs (lspci, class 0302 3D controller) are shown as INFO, with no
+    # expected value: new Rubin revisions may come with new device IDs.
+    WRONG=(); NODRV=()
     for ip in "${NODES[@]}"; do
       cc=$(ssh_to "$ip" "nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | sort -u | xargs" || true)
-      [[ "${cc//./}" == "$PACK_SM" ]] || WRONG+=("$ip(${cc:-no GPU info})")
+      if [[ ! "$cc" =~ ^[0-9]+\.[0-9]+(\ [0-9]+\.[0-9]+)*$ ]]; then
+        NODRV+=("$ip")
+        echo "    [WARN] $ip: nvidia-smi gave no compute capability (${cc:-no output}): GPU driver not loaded? GPU arch NOT checked on this tray"
+        ids=$(ssh_to "$ip" "command -v lspci >/dev/null || { echo 'lspci not found'; exit 0; }; lspci -n -d 10de::0302 2>/dev/null | awk '{print \$3}' | sort | uniq -c | awk '{printf \"%s x%s \", \$2, \$1}'" || true)
+        echo "    [INFO] $ip: NVIDIA GPU PCI IDs (lspci -n -d 10de::0302): ${ids:-none found}"
+        continue
+      fi
+      [[ "${cc//./}" == "$PACK_SM" ]] || WRONG+=("$ip($cc)")
     done
     if [[ ${#WRONG[@]} -gt 0 ]]; then
       echo "ERROR: the pack is built for sm_${PACK_SM} (VR200), but these trays report compute capability: ${WRONG[*]}" >&2
@@ -271,7 +285,11 @@ else
       echo "       (--any-gpu skips this check)" >&2
       exit 1
     fi
-    echo "    GPU arch sm_${PACK_SM} on every tray, matches the pack"
+    if [[ ${#NODRV[@]} -gt 0 ]]; then
+      echo "    GPU arch sm_${PACK_SM} matches the pack on $(( ${#NODES[@]} - ${#NODRV[@]} )) tray(s); NOT checked on ${#NODRV[@]} without a working driver: ${NODRV[*]}"
+    else
+      echo "    GPU arch sm_${PACK_SM} on every tray, matches the pack"
+    fi
   fi
 fi
 if [[ -z "$DATA_DIR" ]]; then

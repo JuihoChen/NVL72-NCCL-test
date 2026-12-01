@@ -183,7 +183,12 @@ GB300's deploy (0.25 and later) also removes `PACK_INFO`, `PACK_LIBS` and
 `run/run_vr_nccl_test.sh`. Before changing anything, this deploy also checks
 that every tray's GPU arch matches the pack (`gencode` in `PACK_INFO`, sm_107
 on VR200), so on a GB300 rack (10.3) it stops at step [0/4]. `--any-gpu`
-skips that check.
+skips that check. Only a compute capability that `nvidia-smi` reports and that
+differs from the pack fails. A tray where `nvidia-smi` gives none (no GPU
+driver loaded, e.g. right after nvdiag) gets a WARN, its arch is not checked,
+and the deploy goes on; its NVIDIA GPU PCI device IDs (`lspci -n -d 10de::0302`)
+are printed as INFO, with no expected value, since new Rubin revisions may
+bring new IDs (1.03-vr).
 
 A redeploy of the same pack skips the extract when nothing changed: after
 extracting, the deploy writes `.pack_extracted` in the data dir with the
